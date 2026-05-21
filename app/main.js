@@ -4,7 +4,6 @@
 const tg = window.Telegram?.WebApp || null;
 const GOOGLE_ANALYTICS_ID = 'G-GY091TN67D';
 const TELEMETRY_ENDPOINT = window.AIT_TELEMETRY_ENDPOINT || '';
-const LAUNCH_TRACK_FLAG = 'ait_telegram_launch_tracked';
 
 /**
  * Check whether app is opened inside Telegram Mini App container.
@@ -67,14 +66,6 @@ async function trackTelegramLaunch() {
     return;
   }
 
-  try {
-    if (sessionStorage.getItem(LAUNCH_TRACK_FLAG) === '1') {
-      return;
-    }
-  } catch (error) {
-    console.warn('sessionStorage is not available:', error);
-  }
-
   const payload = getLaunchPayload();
   if (!payload) {
     return;
@@ -94,12 +85,6 @@ async function trackTelegramLaunch() {
     if (!response.ok) {
       const errorText = await response.text();
       throw new Error(`Telemetry backend failed (${response.status}): ${errorText}`);
-    }
-
-    try {
-      sessionStorage.setItem(LAUNCH_TRACK_FLAG, '1');
-    } catch (error) {
-      console.warn('Cannot persist launch tracking flag:', error);
     }
   } catch (error) {
     console.error('Launch tracking error:', error);

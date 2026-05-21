@@ -136,15 +136,35 @@ function parseScore(rawValue) {
 }
 
 async function upsertLaunchByUserId(env, row) {
-  const endpoint = `${env.SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/telegram_launches?on_conflict=user_id`;
+  const endpointBase = env.SUPABASE_URL.replace(/\/+$/, '');
+  const timestamp = new Date().toISOString();
+  const payload = {
+    ...row,
+    created_at: timestamp
+  };
 
-  const insertResponse = await fetch(endpoint, {
+  const updateEndpoint = `${endpointBase}/rest/v1/telegram_launches?user_id=eq.${encodeURIComponent(String(row.user_id))}`;
+  const updateResponse = await fetch(updateEndpoint, {
+    method: 'PATCH',
+    headers: supabaseHeaders(env, 'return=representation'),
+    body: JSON.stringify(payload)
+  });
+
+  if (!updateResponse.ok) {
+    const text = await updateResponse.text();
+    throw new Error(`Supabase update failed (${updateResponse.status}): ${text}`);
+  }
+
+  const updatedRows = await updateResponse.json();
+  if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+    return;
+  }
+
+  const insertEndpoint = `${endpointBase}/rest/v1/telegram_launches`;
+  const insertResponse = await fetch(insertEndpoint, {
     method: 'POST',
-    headers: supabaseHeaders(env, 'resolution=merge-duplicates,return=minimal'),
-    body: JSON.stringify({
-      ...row,
-      created_at: new Date().toISOString()
-    })
+    headers: supabaseHeaders(env, 'return=minimal'),
+    body: JSON.stringify(payload)
   });
 
   if (!insertResponse.ok) {
