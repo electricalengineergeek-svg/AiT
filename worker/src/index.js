@@ -98,6 +98,24 @@ async function verifyTelegramInitData(initData, botToken, maxAuthAgeSec) {
   return user;
 }
 
+function getVerificationBotTokens(env) {
+  const primaryToken = typeof env.TELEGRAM_BOT_TOKEN === 'string' ? env.TELEGRAM_BOT_TOKEN.trim() : '';
+  const csvRaw = typeof env.TELEGRAM_BOT_TOKENS === 'string' ? env.TELEGRAM_BOT_TOKENS : '';
+  const csvTokens = csvRaw
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+
+  const unique = [];
+  for (const token of [primaryToken, ...csvTokens]) {
+    if (token && !unique.includes(token)) {
+      unique.push(token);
+    }
+  }
+
+  return unique;
+}
+
 function supabaseHeaders(env, prefer = null) {
   const headers = {
     apikey: env.SUPABASE_SERVICE_ROLE_KEY,
@@ -346,7 +364,21 @@ async function parseAndVerifyTelegramUser(body, env) {
   }
 
   const maxAuthAgeSec = Number(env.MAX_AUTH_AGE_SEC || '86400');
-  return verifyTelegramInitData(initData, env.TELEGRAM_BOT_TOKEN, maxAuthAgeSec);
+  const verificationTokens = getVerificationBotTokens(env);
+  if (verificationTokens.length === 0) {
+    throw new Error('Worker environment is not configured');
+  }
+
+  let lastError = null;
+  for (const token of verificationTokens) {
+    try {
+      return await verifyTelegramInitData(initData, token, maxAuthAgeSec);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError || new Error('Invalid init_data signature');
 }
 
 async function handleLaunch(body, env, allowedOrigin) {
