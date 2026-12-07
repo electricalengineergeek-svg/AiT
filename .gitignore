@@ -1,6 +1,7 @@
 prompt.md
 README.md
 todolist.md
+TELEGRAM_BOTS.md
 worker/.dev.vars
 worker/.env
 worker/.env.local
