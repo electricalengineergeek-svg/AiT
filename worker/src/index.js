@@ -192,7 +192,6 @@ async function upsertLaunchByUserId(env, row) {
 }
 
 async function upsertGameScoreIfBetter(env, row) {
-  // Upsert on (user_id, game_key): only update when new score is strictly higher.
   const endpoint = `${env.SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/rpc/upsert_game_score_if_better`;
 
   const rpcResponse = await fetch(endpoint, {
@@ -203,6 +202,7 @@ async function upsertGameScoreIfBetter(env, row) {
       p_username: row.username,
       p_first_name: row.first_name,
       p_game_key: row.game_key,
+      p_season_id: row.season_id,
       p_score: row.score,
       p_created_at: new Date().toISOString()
     })
@@ -214,12 +214,39 @@ async function upsertGameScoreIfBetter(env, row) {
   }
 }
 
-async function getTopGameScores(env, gameKey, limit) {
+async function getActiveGameSeasonId(env, gameKey) {
+  const endpointBase = env.SUPABASE_URL.replace(/\/+$/, '');
+  const endpoint = `${endpointBase}/rest/v1/telegram_game_seasons` +
+    `?select=id` +
+    `&game_key=eq.${encodeURIComponent(gameKey)}` +
+    `&is_active=eq.true` +
+    `&limit=2`;
+
+  const response = await fetch(endpoint, {
+    method: 'GET',
+    headers: supabaseHeaders(env)
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`Supabase active season fetch failed (${response.status}): ${text}`);
+  }
+
+  const seasons = await response.json();
+  if (!Array.isArray(seasons) || seasons.length !== 1) {
+    throw new Error(`Expected exactly one active season for game "${gameKey}"`);
+  }
+
+  return seasons[0].id;
+}
+
+async function getTopGameScores(env, gameKey, seasonId, limit) {
   const sanitizedLimit = Math.min(Math.max(Number(limit) || 5, 1), 20);
   const endpointBase = env.SUPABASE_URL.replace(/\/+$/, '');
   const endpoint = `${endpointBase}/rest/v1/telegram_game_scores` +
     `?select=user_id,username,first_name,score,created_at` +
     `&game_key=eq.${encodeURIComponent(gameKey)}` +
+    `&season_id=eq.${encodeURIComponent(seasonId)}` +
     `&order=score.desc,created_at.asc` +
     `&limit=${sanitizedLimit}`;
 
@@ -236,8 +263,8 @@ async function getTopGameScores(env, gameKey, limit) {
   return response.json();
 }
 
-async function getCurrentGameLeader(env, gameKey) {
-  const topScores = await getTopGameScores(env, gameKey, 1);
+async function getCurrentGameLeader(env, gameKey, seasonId) {
+  const topScores = await getTopGameScores(env, gameKey, seasonId, 1);
   return topScores[0] || null;
 }
 
@@ -281,11 +308,12 @@ async function announceNewLeader(env, leader, score, gameKey) {
   });
 }
 
-async function getUserBestGameScore(env, gameKey, userId) {
+async function getUserBestGameScore(env, gameKey, seasonId, userId) {
   const endpointBase = env.SUPABASE_URL.replace(/\/+$/, '');
   const endpoint = `${endpointBase}/rest/v1/telegram_game_scores` +
     `?select=score,created_at` +
     `&game_key=eq.${encodeURIComponent(gameKey)}` +
+    `&season_id=eq.${encodeURIComponent(seasonId)}` +
     `&user_id=eq.${encodeURIComponent(String(userId))}` +
     `&order=score.desc,created_at.asc` +
     `&limit=1`;
@@ -319,7 +347,7 @@ function parseContentRangeCount(contentRange) {
   return Number.isFinite(count) ? count : null;
 }
 
-async function getUserGameRank(env, gameKey, userBest) {
+async function getUserGameRank(env, gameKey, seasonId, userBest) {
   if (!userBest || !Number.isFinite(Number(userBest.score)) || !userBest.created_at) {
     return null;
   }
@@ -331,6 +359,7 @@ async function getUserGameRank(env, gameKey, userBest) {
   const endpoint = `${endpointBase}/rest/v1/telegram_game_scores` +
     `?select=user_id` +
     `&game_key=eq.${encodeURIComponent(gameKey)}` +
+    `&season_id=eq.${encodeURIComponent(seasonId)}` +
     `&or=${encodeURIComponent(strictBetterFilter)}` +
     `&limit=1`;
 
@@ -432,14 +461,16 @@ async function handleSubmitGameScore(body, env, allowedOrigin) {
     username: user.username || null,
     first_name: user.first_name || null,
     game_key: gameKey,
+    season_id: null,
     score
   };
 
   try {
-    const previousLeader = await getCurrentGameLeader(env, gameKey);
+    row.season_id = await getActiveGameSeasonId(env, gameKey);
+    const previousLeader = await getCurrentGameLeader(env, gameKey, row.season_id);
     await upsertGameScoreIfBetter(env, row);
 
-    const currentLeader = await getCurrentGameLeader(env, gameKey);
+    const currentLeader = await getCurrentGameLeader(env, gameKey, row.season_id);
     const isLeaderChanged = Boolean(currentLeader) && (
       !previousLeader || String(previousLeader.user_id) !== String(currentLeader.user_id)
     );
@@ -449,6 +480,7 @@ async function handleSubmitGameScore(body, env, allowedOrigin) {
         await announceNewLeader(env, currentLeader, currentLeader.score, gameKey);
         console.log('Leader announcement sent', {
           gameKey,
+          seasonId: row.season_id,
           userId: String(user.id),
           score: currentLeader.score
         });
@@ -458,6 +490,7 @@ async function handleSubmitGameScore(body, env, allowedOrigin) {
     } else {
       console.log('Leader announcement skipped', {
         gameKey,
+        seasonId: row.season_id,
         submitUserId: String(user.id),
         previousLeaderId: previousLeader ? String(previousLeader.user_id) : null,
         currentLeaderId: currentLeader ? String(currentLeader.user_id) : null,
@@ -483,13 +516,14 @@ async function handleGameScoreSummary(body, env, allowedOrigin) {
   const limit = Number(body?.limit || 5);
 
   try {
+    const seasonId = await getActiveGameSeasonId(env, gameKey);
     const [topScores, userBest] = await Promise.all([
-      getTopGameScores(env, gameKey, limit),
-      getUserBestGameScore(env, gameKey, user.id)
+      getTopGameScores(env, gameKey, seasonId, limit),
+      getUserBestGameScore(env, gameKey, seasonId, user.id)
     ]);
     let userPlace = null;
     try {
-      userPlace = await getUserGameRank(env, gameKey, userBest);
+      userPlace = await getUserGameRank(env, gameKey, seasonId, userBest);
     } catch (error) {
       console.warn('User rank calculation failed:', error);
     }
@@ -499,6 +533,7 @@ async function handleGameScoreSummary(body, env, allowedOrigin) {
     return jsonResponse({
       ok: true,
       game_key: gameKey,
+      season_id: seasonId,
       top_scores: topScores,
       user_place: userPlace,
       user_best: userBest ? userBest.score : null,
