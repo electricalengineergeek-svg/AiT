@@ -1,0 +1,5 @@
+**/.env*
+**/credentials.py
+**/__pycache__/
+.git
+.venv

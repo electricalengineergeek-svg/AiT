@@ -8,3 +8,7 @@ worker/.env.local
 worker/.wrangler/
 .wrangler/
 py/*
+!py/relay_to_admin.py
+!py/requirements.txt
+!py/Dockerfile.relay
+!py/test_relay_to_admin.py
