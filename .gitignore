@@ -7,6 +7,7 @@ worker/.env
 worker/.env.local
 worker/.wrangler/
 .wrangler/
+.pio/
 py/*
 !py/relay_to_admin.py
 !py/requirements.txt
